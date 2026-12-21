@@ -389,6 +389,29 @@ int crypto_sign_verify_internal(const uint8_t *sig, size_t siglen, const uint8_t
   if(siglen != CRYPTO_BYTES)
     return -1;
 
+  /* Validate hint encoding before hashing, NTT, and matrix expansion */
+  for(i = 0; i < K; ++i) {
+    if(hint[OMEGA + i] < pos || hint[OMEGA + i] > OMEGA)
+      return -1;
+    for(j = pos; j < hint[OMEGA + i]; ++j) {
+      /* Coefficients are ordered for strong unforgeability */
+      if(j > pos && hint[j] <= hint[j-1])
+        return -1;
+    }
+    pos = hint[OMEGA + i];
+  }
+  /* Extra indices are zero for strong unforgeability */
+  for(j = pos; j < OMEGA; ++j)
+    if(hint[j])
+      return -1;
+
+  /* Unpack z and check infinity norm before hashing, challenge, and NTT */
+  for(i = 0; i < L; ++i) {
+    polyz_unpack(&z.vec[i], sig + CTILDEBYTES + i*POLYZ_PACKEDBYTES);
+    if(poly_chknorm(&z.vec[i], GAMMA1 - BETA))
+      return -1;
+  }
+
   /* Compute CRH(H(rho, t1), pre, msg) */
   shake256(mu, TRBYTES, pk, CRYPTO_PUBLICKEYBYTES);
   shake256_init(&state);
@@ -402,14 +425,10 @@ int crypto_sign_verify_internal(const uint8_t *sig, size_t siglen, const uint8_t
   poly_challenge(&c, sig);
   poly_ntt(&c);
 
-  /* Unpack z; shortness follows from unpacking */
-  for(i = 0; i < L; i++) {
-    polyz_unpack(&z.vec[i], sig + CTILDEBYTES + i*POLYZ_PACKEDBYTES);
-    if(poly_chknorm(&z.vec[i], GAMMA1 - BETA))
-      return -1;
+  for(i = 0; i < L; ++i)
     poly_ntt(&z.vec[i]);
-  }
 
+  pos = 0;
   for(i = 0; i < K; i++) {
     /* Expand matrix row */
     polyvec_matrix_expand_row(&row, rowbuf, pk, i);
@@ -428,24 +447,14 @@ int crypto_sign_verify_internal(const uint8_t *sig, size_t siglen, const uint8_t
 
     /* Get hint polynomial and reconstruct w1 */
     memset(h.vec, 0, sizeof(poly));
-    if(hint[OMEGA + i] < pos || hint[OMEGA + i] > OMEGA)
-      return -1;
-
-    for(j = pos; j < hint[OMEGA + i]; ++j) {
-      /* Coefficients are ordered for strong unforgeability */
-      if(j > pos && hint[j] <= hint[j-1]) return -1;
+    for(j = pos; j < hint[OMEGA + i]; ++j)
       h.coeffs[hint[j]] = 1;
-    }
     pos = hint[OMEGA + i];
 
     poly_caddq(&w1);
     poly_use_hint(&w1, &w1, &h);
     polyw1_pack(buf.coeffs + i*POLYW1_PACKEDBYTES, &w1);
   }
-
-  /* Extra indices are zero for strong unforgeability */
-  for(j = pos; j < OMEGA; ++j)
-    if(hint[j]) return -1;
 
   /* Call random oracle and verify challenge */
   shake256_init(&state);
